@@ -78,6 +78,16 @@ body * { visibility: hidden; }
 <button type="button" class="btn btn-no" onclick="cikis()">Çıkış</button>
 <button type="button" class="btn btn-ok" onclick="excel()">Excel İndir</button>
 </div>
+<div style="margin-bottom:10px; display:flex; gap:8px;">
+<select id="rPeriyot" style="flex:1; padding:9px; border:1px solid #ccc; border-radius:5px;">
+<option value="hafta">Bu hafta</option>
+<option value="gecenhafta">Geçen hafta</option>
+<option value="ay">Bu ay</option>
+<option value="gecenay">Geçen ay</option>
+</select>
+<button type="button" class="btn btn-pr" onclick="raporGoster()">Rapor</button>
+</div>
+<div id="rapor" style="margin-bottom:14px;"></div>
 <div style="overflow-x:auto;">
 <table>
 <thead><tr><th>Tarih</th><th>Ad Soyad</th><th>Saat</th><th>Konu</th><th>Durum</th><th>İşlem</th></tr></thead>
@@ -176,7 +186,7 @@ if (user) {
 $('girisKutu').style.display = 'none'; $('panelKutu').style.display = 'block';
 unsub = onSnapshot(query(collection(db, "izinler"), orderBy("olusturma", "desc")),
 snap => { kayitlar = snap.docs.map(d => ({ id: d.id, ...d.data() })); listele(); },
-err => { console.error(err); alert("Kayıtlar okunamadı (yetki yok)."); });
+err => { console.error(err); signOut(auth); alert("Bu hesabın yetkisi yok. Yönetici e-postasıyla giriş yapın."); });
 } else {
 if (unsub) unsub(); unsub = null; kayitlar = [];
 $('girisKutu').style.display = 'block'; $('panelKutu').style.display = 'none';
@@ -213,6 +223,71 @@ $('y_bas').innerText = k.bas; $('y_bit').innerText = k.bit; $('y_konu').innerTex
 $('y_onay').innerText = k.durum.toUpperCase();
 window.print();
 }
+
+const iso = d => d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+function aralik(p) {
+const t = new Date(); t.setHours(0, 0, 0, 0);
+const gun = (t.getDay() + 6) % 7;
+let b, s;
+if (p === 'hafta' || p === 'gecenhafta') {
+b = new Date(t); b.setDate(t.getDate() - gun - (p === 'gecenhafta' ? 7 : 0));
+s = new Date(b); s.setDate(b.getDate() + 6);
+} else {
+const ay = t.getMonth() - (p === 'gecenay' ? 1 : 0);
+b = new Date(t.getFullYear(), ay, 1); s = new Date(t.getFullYear(), ay + 1, 0);
+}
+return [iso(b), iso(s)];
+}
+const dakika = k => {
+const a = String(k.bas || '0:0').split(':').map(Number), c = String(k.bit || '0:0').split(':').map(Number);
+return Math.max(0, (c[0] * 60 + c[1]) - (a[0] * 60 + a[1]));
+};
+const sureYaz = dk => Math.floor(dk / 60) + ' sa ' + (dk % 60) + ' dk';
+let sonRapor = null;
+
+window.raporGoster = () => {
+const sel = $('rPeriyot');
+const [b, s] = aralik(sel.value);
+const grup = {};
+kayitlar.filter(k => k.durum === 'Onaylandı' && k.tarih >= b && k.tarih <= s).forEach(k => {
+const anahtar = (k.sicil || '') + '|' + (k.ad || '');
+if (!grup[anahtar]) grup[anahtar] = { ad: k.ad, sicil: k.sicil, birim: k.birim, adet: 0, dk: 0 };
+grup[anahtar].adet++; grup[anahtar].dk += dakika(k);
+});
+const satirlar = Object.values(grup).sort((x, y) => y.dk - x.dk);
+const toplam = satirlar.reduce((a, r) => a + r.dk, 0);
+sonRapor = { baslik: sel.options[sel.selectedIndex].text + ' (' + b + ' - ' + s + ')', satirlar, toplam };
+if (!satirlar.length) { $('rapor').innerHTML = '<p><b>' + esc(sonRapor.baslik) + ':</b> Onaylanmış izin yok.</p>'; return; }
+$('rapor').innerHTML = '<p><b>' + esc(sonRapor.baslik) + '</b> (sadece onaylananlar)</p><table><thead><tr><th>Ad Soyad</th><th>Birim</th><th>Talep</th><th>Toplam süre</th></tr></thead><tbody>' +
+satirlar.map(r => '<tr><td>' + esc(r.ad) + ' (' + esc(r.sicil) + ')</td><td>' + esc(r.birim) + '</td><td>' + r.adet + '</td><td>' + sureYaz(r.dk) + '</td></tr>').join('') +
+'<tr><td colspan="3"><b>Genel toplam</b></td><td><b>' + sureYaz(toplam) + '</b></td></tr></tbody></table>' +
+'<div style="margin-top:8px; display:flex; gap:8px;"><button type="button" class="btn btn-ok" onclick="raporMail()">Mail Gönder</button><button type="button" class="btn btn-ok" onclick="raporCsv()">Excel İndir</button></div><p id="rMsg" style="font-weight:bold;"></p>';
+};
+
+window.raporMail = async () => {
+if (!sonRapor) return;
+const msg = $('rMsg'); msg.innerText = "Gönderiliyor...";
+const veri = { _subject: "İzin raporu: " + sonRapor.baslik, _template: "table", _captcha: "false" };
+sonRapor.satirlar.forEach((r, i) => { veri[(i + 1) + ". " + r.ad + " (" + r.sicil + ")"] = r.adet + " talep, " + sureYaz(r.dk); });
+veri["GENEL TOPLAM"] = sureYaz(sonRapor.toplam);
+try {
+const res = await fetch("https://formsubmit.co/ajax/mangencliksporilcemud@gmail.com", {
+method: "POST", headers: { "Content-Type": "application/json", "Accept": "application/json" }, body: JSON.stringify(veri)
+});
+msg.innerText = res.ok ? "Rapor mail olarak gönderildi." : "Mail gönderilemedi.";
+} catch (e) { msg.innerText = "Mail gönderilemedi."; }
+};
+
+window.raporCsv = () => {
+if (!sonRapor) return;
+const h = x => String(x ?? "").replace(/[;\n\r]/g, " ");
+let csv = "\uFEFFAd Soyad;Sicil;Birim;Talep;Toplam dakika;Toplam sure\n";
+sonRapor.satirlar.forEach(r => csv += [r.ad, r.sicil, r.birim, r.adet, r.dk, sureYaz(r.dk)].map(h).join(";") + "\n");
+csv += "GENEL TOPLAM;;;;" + sonRapor.toplam + ";" + sureYaz(sonRapor.toplam) + "\n";
+const a = document.createElement('a');
+a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv' }));
+a.download = "Izin_Raporu.csv"; a.click();
+};
 
 window.excel = () => {
 const h = s => String(s ?? "").replace(/[;\n\r]/g, " ");
