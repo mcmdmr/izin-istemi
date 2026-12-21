@@ -255,12 +255,16 @@ if (!grup[anahtar]) grup[anahtar] = { ad: k.ad, sicil: k.sicil, birim: k.birim, 
 grup[anahtar].adet++; grup[anahtar].dk += dakika(k);
 });
 const satirlar = Object.values(grup).sort((x, y) => y.dk - x.dk);
+satirlar.forEach((r, i) => { r.sira = i > 0 && satirlar[i - 1].dk === r.dk ? satirlar[i - 1].sira : i + 1; });
 const toplam = satirlar.reduce((a, r) => a + r.dk, 0);
 sonRapor = { baslik: sel.options[sel.selectedIndex].text + ' (' + b + ' - ' + s + ')', satirlar, toplam };
 if (!satirlar.length) { $('rapor').innerHTML = '<p><b>' + esc(sonRapor.baslik) + ':</b> Onaylanmış izin yok.</p>'; return; }
-$('rapor').innerHTML = '<p><b>' + esc(sonRapor.baslik) + '</b> (sadece onaylananlar)</p><table><thead><tr><th>Ad Soyad</th><th>Birim</th><th>Talep</th><th>Toplam süre</th></tr></thead><tbody>' +
-satirlar.map(r => '<tr><td>' + esc(r.ad) + ' (' + esc(r.sicil) + ')</td><td>' + esc(r.birim) + '</td><td>' + r.adet + '</td><td>' + sureYaz(r.dk) + '</td></tr>').join('') +
-'<tr><td colspan="3"><b>Genel toplam</b></td><td><b>' + sureYaz(toplam) + '</b></td></tr></tbody></table>' +
+const madalya = r => r.sira === 1 ? '🥇' : r.sira === 2 ? '🥈' : r.sira === 3 ? '🥉' : '';
+const arka = r => r.sira === 1 ? '#fff3cd' : r.sira === 2 ? '#e9ecef' : r.sira === 3 ? '#f8e1d0' : '#fff';
+const enCok = satirlar[0].dk || 1;
+$('rapor').innerHTML = '<p><b>' + esc(sonRapor.baslik) + '</b> (sadece onaylananlar, en çok izin alandan başlayarak)</p><table><thead><tr><th>Sıra</th><th>Ad Soyad</th><th>Birim</th><th>Talep</th><th>Toplam süre</th></tr></thead><tbody>' +
+satirlar.map(r => '<tr style="background:' + arka(r) + '"><td><b>' + madalya(r) + ' ' + r.sira + '</b></td><td>' + esc(r.ad) + ' (' + esc(r.sicil) + ')<div style="background:#004a99;height:5px;border-radius:3px;margin-top:4px;width:' + Math.round(r.dk * 100 / enCok) + '%"></div></td><td>' + esc(r.birim) + '</td><td>' + r.adet + '</td><td>' + sureYaz(r.dk) + '</td></tr>').join('') +
+'<tr><td colspan="4"><b>Genel toplam</b></td><td><b>' + sureYaz(toplam) + '</b></td></tr></tbody></table>' +
 '<div style="margin-top:8px; display:flex; gap:8px;"><button type="button" class="btn btn-ok" onclick="raporMail()">Mail Gönder</button><button type="button" class="btn btn-ok" onclick="raporCsv()">Excel İndir</button></div><p id="rMsg" style="font-weight:bold;"></p>';
 };
 
@@ -268,7 +272,7 @@ window.raporMail = async () => {
 if (!sonRapor) return;
 const msg = $('rMsg'); msg.innerText = "Gönderiliyor...";
 const veri = { _subject: "İzin raporu: " + sonRapor.baslik, _template: "table", _captcha: "false" };
-sonRapor.satirlar.forEach((r, i) => { veri[(i + 1) + ". " + r.ad + " (" + r.sicil + ")"] = r.adet + " talep, " + sureYaz(r.dk); });
+sonRapor.satirlar.forEach((r, i) => { veri[r.sira + ". " + r.ad + " (" + r.sicil + ")"] = r.adet + " talep, " + sureYaz(r.dk); });
 veri["GENEL TOPLAM"] = sureYaz(sonRapor.toplam);
 try {
 const res = await fetch("https://formsubmit.co/ajax/mangencliksporilcemud@gmail.com", {
@@ -281,9 +285,9 @@ msg.innerText = res.ok ? "Rapor mail olarak gönderildi." : "Mail gönderilemedi
 window.raporCsv = () => {
 if (!sonRapor) return;
 const h = x => String(x ?? "").replace(/[;\n\r]/g, " ");
-let csv = "\uFEFFAd Soyad;Sicil;Birim;Talep;Toplam dakika;Toplam sure\n";
-sonRapor.satirlar.forEach(r => csv += [r.ad, r.sicil, r.birim, r.adet, r.dk, sureYaz(r.dk)].map(h).join(";") + "\n");
-csv += "GENEL TOPLAM;;;;" + sonRapor.toplam + ";" + sureYaz(sonRapor.toplam) + "\n";
+let csv = "\uFEFFSira;Ad Soyad;Sicil;Birim;Talep;Toplam dakika;Toplam sure\n";
+sonRapor.satirlar.forEach(r => csv += [r.sira, r.ad, r.sicil, r.birim, r.adet, r.dk, sureYaz(r.dk)].map(h).join(";") + "\n");
+csv += "GENEL TOPLAM;;;;;" + sonRapor.toplam + ";" + sureYaz(sonRapor.toplam) + "\n";
 const a = document.createElement('a');
 a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv' }));
 a.download = "Izin_Raporu.csv"; a.click();
