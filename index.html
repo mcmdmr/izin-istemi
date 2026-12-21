@@ -47,6 +47,7 @@ body * { visibility: hidden; }
 <div class="tabs">
 <button type="button" class="tab active" id="b1" onclick="ac(1)">1. Personel Formu</button>
 <button type="button" class="tab" id="b2" onclick="ac(2)">2. Yönetici Onayı</button>
+<button type="button" class="tab" id="b3" onclick="ac(3)">3. Talep Sorgula</button>
 </div>
 <div class="pad">
 <div id="p1" class="page active">
@@ -65,6 +66,15 @@ body * { visibility: hidden; }
 <button type="submit" class="btn btn-main" id="subBtn">Onaya Gönder</button>
 </form>
 <p id="msg" style="font-weight:bold; text-align:center;"></p>
+</div>
+
+<div id="p3" class="page">
+<div style="max-width:320px; margin:20px auto; text-align:center;">
+<p><strong>Talep Sorgulama</strong></p>
+<input id="q_sicil" placeholder="Sicil No" maxlength="30" style="margin-bottom:10px; text-align:center;">
+<button type="button" class="btn btn-main" onclick="sorgula()">Sorgula</button>
+</div>
+<div id="q_sonuc" style="overflow-x:auto;"></div>
 </div>
 
 <div id="p2" class="page">
@@ -113,7 +123,7 @@ body * { visibility: hidden; }
 
 <script type="module">
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-app.js";
-import { getFirestore, collection, addDoc, doc, updateDoc, deleteDoc, query, orderBy, onSnapshot, serverTimestamp }
+import { getFirestore, collection, addDoc, doc, updateDoc, deleteDoc, setDoc, writeBatch, getDocs, where, query, orderBy, onSnapshot, serverTimestamp }
 from "https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js";
 import { initializeAuth, inMemoryPersistence, signInWithEmailAndPassword, signOut, onAuthStateChanged }
 from "https://www.gstatic.com/firebasejs/10.14.1/firebase-auth.js";
@@ -130,6 +140,7 @@ const db = getFirestore(app);
 const auth = initializeAuth(app, { persistence: inMemoryPersistence });
 let kayitlar = [];
 let unsub = null;
+let esitlendi = false;
 
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -139,8 +150,10 @@ $('f_tarih').valueAsDate = new Date();
 window.ac = no => {
 $('p1').className = no === 1 ? 'page active' : 'page';
 $('p2').className = no === 2 ? 'page active' : 'page';
+$('p3').className = no === 3 ? 'page active' : 'page';
 $('b1').className = no === 1 ? 'tab active' : 'tab';
 $('b2').className = no === 2 ? 'tab active' : 'tab';
+$('b3').className = no === 3 ? 'tab active' : 'tab';
 };
 
 window.gonder = async e => {
@@ -148,12 +161,16 @@ e.preventDefault();
 const btn = $('subBtn'), msg = $('msg');
 btn.disabled = true; msg.style.color = '#444'; msg.innerText = "Gönderiliyor...";
 try {
-await addDoc(collection(db, "izinler"), {
+const izRef = doc(collection(db, "izinler"));
+const wb = writeBatch(db);
+wb.set(izRef, {
 kurum: $('f_kurum').value, tarih: $('f_tarih').value, birim: $('f_birim').value.trim(),
 ad: $('f_ad').value.trim(), gorev: $('f_gorev').value.trim(), sicil: $('f_sicil').value.trim(),
 bas: $('f_bas').value, bit: $('f_bit').value, konu: $('f_konu').value.trim(),
 durum: "Bekliyor", olusturma: serverTimestamp()
 });
+wb.set(doc(db, "sorgu", izRef.id), { sicil: $('f_sicil').value.trim(), tarih: $('f_tarih').value, bas: $('f_bas').value, bit: $('f_bit').value, durum: "Bekliyor" });
+await wb.commit();
 // E-posta bildirimi (başarısız olsa bile talep kaydedilmiştir)
 fetch("https://formsubmit.co/ajax/mangencliksporilcemud@gmail.com", {
 method: "POST",
@@ -182,14 +199,29 @@ catch (e) { alert("E-posta veya şifre hatalı!"); }
 };
 window.cikis = () => signOut(auth);
 
+window.sorgula = async () => {
+const sicil = $('q_sicil').value.trim(), kutu = $('q_sonuc');
+if (!sicil) { kutu.innerHTML = '<p style="text-align:center;">Sicil no giriniz.</p>'; return; }
+kutu.innerHTML = '<p style="text-align:center;">Aranıyor...</p>';
+try {
+const snap = await getDocs(query(collection(db, "sorgu"), where("sicil", "==", sicil)));
+const liste = snap.docs.map(d => d.data()).sort((a, b) => (b.tarih + b.bas).localeCompare(a.tarih + a.bas));
+if (!liste.length) { kutu.innerHTML = '<p style="text-align:center;">Bu sicil no için talep bulunamadı.</p>'; return; }
+const renk = d => d === 'Onaylandı' ? '#198754' : d === 'Reddedildi' ? '#dc3545' : '#b8860b';
+kutu.innerHTML = '<table><thead><tr><th>Tarih</th><th>Saat</th><th>Durum</th></tr></thead><tbody>' +
+liste.map(k => '<tr><td>' + esc(k.tarih) + '</td><td>' + esc(k.bas) + '-' + esc(k.bit) + '</td><td><b style="color:' + renk(k.durum) + '">' + esc(k.durum) + '</b></td></tr>').join('') + '</tbody></table>';
+} catch (e) { console.error(e); kutu.innerHTML = '<p style="text-align:center;">Sorgulanamadı, tekrar deneyin.</p>'; }
+};
+
 onAuthStateChanged(auth, user => {
 if (user) {
 $('girisKutu').style.display = 'none'; $('panelKutu').style.display = 'block';
 unsub = onSnapshot(query(collection(db, "izinler"), orderBy("olusturma", "desc")),
-snap => { kayitlar = snap.docs.map(d => ({ id: d.id, ...d.data() })); listele(); },
+snap => { kayitlar = snap.docs.map(d => ({ id: d.id, ...d.data() })); listele();
+if (!esitlendi) { esitlendi = true; kayitlar.forEach(k => setDoc(doc(db, "sorgu", k.id), { sicil: k.sicil, tarih: k.tarih, bas: k.bas, bit: k.bit, durum: k.durum }).catch(console.error)); } },
 err => { console.error(err); signOut(auth); alert("Bu hesabın yetkisi yok. Yönetici e-postasıyla giriş yapın."); });
 } else {
-if (unsub) unsub(); unsub = null; kayitlar = [];
+if (unsub) unsub(); unsub = null; kayitlar = []; esitlendi = false;
 $('girisKutu').style.display = 'block'; $('panelKutu').style.display = 'none';
 }
 });
@@ -213,12 +245,14 @@ if (b.dataset.s) {
 const k = kayitlar.find(x => x.id === id);
 if (!confirm((k ? k.ad + " - " + k.tarih + " " + k.bas + "-" + k.bit + "\n" : "") + "Bu talep kalıcı olarak silinecek. Emin misiniz?")) return;
 b.disabled = true;
-try { await deleteDoc(doc(db, "izinler", id)); } catch (err) { alert("Silinemedi."); b.disabled = false; }
+try { await deleteDoc(doc(db, "izinler", id)); await deleteDoc(doc(db, "sorgu", id)).catch(() => {}); } catch (err) { alert("Silinemedi."); b.disabled = false; }
 return;
 }
 b.disabled = true;
 try {
 await updateDoc(doc(db, "izinler", id), { durum: b.dataset.d });
+const kk = kayitlar.find(x => x.id === id);
+if (kk) await setDoc(doc(db, "sorgu", id), { sicil: kk.sicil, tarih: kk.tarih, bas: kk.bas, bit: kk.bit, durum: b.dataset.d });
 if (b.dataset.d === 'Onaylandı') setTimeout(() => yazdir(id), 300);
 } catch (err) { alert("İşlem başarısız."); b.disabled = false; }
 });
